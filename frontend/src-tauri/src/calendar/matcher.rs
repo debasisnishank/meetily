@@ -22,6 +22,7 @@ pub fn find_matching_event<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::meeting_platform::MeetingPlatform;
     use chrono::TimeZone;
 
     fn event(id: &str, start_hour: u32, end_hour: u32) -> CalendarEvent {
@@ -32,6 +33,7 @@ mod tests {
             end_time: Utc.with_ymd_and_hms(2026, 1, 1, end_hour, 0, 0).unwrap(),
             meet_link: None,
             attendees: vec![],
+            platform: MeetingPlatform::GoogleMeet,
         }
     }
 

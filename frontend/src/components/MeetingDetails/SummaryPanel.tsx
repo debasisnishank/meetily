@@ -7,6 +7,7 @@ import { EmptyStateSummary } from '@/components/EmptyStateSummary';
 import { ModelConfig } from '@/components/ModelSettingsModal';
 import { SummaryGeneratorButtonGroup } from './SummaryGeneratorButtonGroup';
 import { SummaryUpdaterButtonGroup } from './SummaryUpdaterButtonGroup';
+import { SendSummaryDialog } from './SendSummaryDialog';
 import Analytics from '@/lib/analytics';
 import { useEffect, useRef, useState, RefObject } from 'react';
 import { toast } from 'sonner';
@@ -99,6 +100,7 @@ export function SummaryPanel({
   isModelConfigLoading = false,
   onOpenModelSettings
 }: SummaryPanelProps) {
+  const [sendDialogOpen, setSendDialogOpen] = useState(false);
   const [summaryLang, setSummaryLang] = useState<string | null>(null);
   const [summaryLangStorage, setSummaryLangStorage] = useState<SummaryLanguageStorage>('metadata');
   const [langPickerOpen, setLangPickerOpen] = useState(false);
@@ -291,7 +293,7 @@ export function SummaryPanel({
                 className="flex items-center gap-1 hover:text-blue-600"
               >
                 <Video size={12} />
-                Meet link
+                Join link
               </a>
             )}
           </div>
@@ -333,12 +335,22 @@ export function SummaryPanel({
                   console.log('Find in summary clicked');
                 }}
                 onOpenFolder={onOpenFolder}
+                onSendToAttendees={() => setSendDialogOpen(true)}
                 hasSummary={!!aiSummary}
+                hasAttendees={calendarAttendees.length > 0}
               />
             </div>
           </div>
         )}
       </div>
+
+      <SendSummaryDialog
+        open={sendDialogOpen}
+        onOpenChange={setSendDialogOpen}
+        meeting={meeting}
+        aiSummary={aiSummary}
+        blockNoteSummaryRef={summaryRef}
+      />
 
       {isSummaryLoading ? (
         <div className="flex flex-col h-full">

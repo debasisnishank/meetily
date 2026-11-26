@@ -2,7 +2,7 @@
 
 import { Button } from '@/components/ui/button';
 import { ButtonGroup } from '@/components/ui/button-group';
-import { Copy, Save, Loader2, Search, FolderOpen } from 'lucide-react';
+import { Copy, Save, Loader2, Search, FolderOpen, Mail } from 'lucide-react';
 import Analytics from '@/lib/analytics';
 
 interface SummaryUpdaterButtonGroupProps {
@@ -12,7 +12,9 @@ interface SummaryUpdaterButtonGroupProps {
   onCopy: () => Promise<void>;
   onFind?: () => void;
   onOpenFolder: () => Promise<void>;
+  onSendToAttendees?: () => void;
   hasSummary: boolean;
+  hasAttendees?: boolean;
 }
 
 export function SummaryUpdaterButtonGroup({
@@ -22,7 +24,9 @@ export function SummaryUpdaterButtonGroup({
   onCopy,
   onFind,
   onOpenFolder,
-  hasSummary
+  onSendToAttendees,
+  hasSummary,
+  hasAttendees = false
 }: SummaryUpdaterButtonGroupProps) {
   return (
     <ButtonGroup>
@@ -66,6 +70,24 @@ export function SummaryUpdaterButtonGroup({
         <Copy />
         <span className="hidden lg:inline">Copy</span>
       </Button>
+
+      {/* Send to Attendees button */}
+      {onSendToAttendees && (
+        <Button
+          variant="outline"
+          size="sm"
+          title={hasAttendees ? "Send Summary to Attendees" : "No attendees found for this meeting (needs a matched Google Calendar event)"}
+          onClick={() => {
+            Analytics.trackButtonClick('send_summary_to_attendees', 'meeting_details');
+            onSendToAttendees();
+          }}
+          disabled={!hasSummary || !hasAttendees}
+          className="cursor-pointer"
+        >
+          <Mail />
+          <span className="hidden lg:inline">Send</span>
+        </Button>
+      )}
 
       {/* Find button */}
       {/* {onFind && (

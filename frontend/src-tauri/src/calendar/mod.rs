@@ -1,8 +1,10 @@
 pub mod client;
 pub mod commands;
+pub mod gmail;
 pub mod matcher;
 pub mod oauth;
 
+use crate::meeting_platform::MeetingPlatform;
 use serde::{Deserialize, Serialize};
 
 /// Google OAuth client credentials + token bundle for Calendar API access.
@@ -25,7 +27,10 @@ impl GoogleCalendarConfig {
     }
 }
 
-/// A Google Calendar event carrying a Google Meet link.
+/// A Google Calendar event carrying a video-conferencing link (Google Meet, Zoom, or Teams).
+/// `meet_link` keeps its original name for backward compatibility with the existing
+/// `calendar_meet_link` DB column and frontend field, even though it may now hold a Zoom/Teams
+/// URL — renaming it would need a DB migration for a purely cosmetic change.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CalendarEvent {
     pub id: String,
@@ -34,6 +39,8 @@ pub struct CalendarEvent {
     pub end_time: chrono::DateTime<chrono::Utc>,
     pub meet_link: Option<String>,
     pub attendees: Vec<Attendee>,
+    /// Derived from the link/conferenceSolution, not persisted to the DB — informational only.
+    pub platform: MeetingPlatform,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

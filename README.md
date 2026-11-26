@@ -206,6 +206,43 @@ For more details, see the [Architecture documentation](docs/architecture.md).
 
 If you want to contribute to Meetily or build it from source, you'll need to have Rust and Node.js installed. For detailed build instructions, please see the [Building from Source guide](docs/BUILDING.md).
 
+### Quick Start (Run Locally)
+
+Meetily is a single Tauri app — the Rust backend and the Next.js frontend start together as one process; there's nothing to run separately.
+
+```bash
+cd frontend
+pnpm install
+
+# Recommended for a fresh checkout (macOS/Linux) — also builds the required
+# llama-helper sidecar binary, which clean_run.sh below does NOT do
+./dev-gpu.sh
+
+# macOS (only after llama-helper has been built at least once, e.g. via dev-gpu.sh)
+./clean_run.sh              # clean build + run (info-level logging)
+./clean_run.sh debug        # run with debug logging
+
+# Windows
+clean_run_windows.bat
+
+# Manual, any platform (starts both frontend and backend together)
+pnpm run tauri:dev
+```
+
+> **First run on a fresh checkout**: if you see `resource path 'binaries/llama-helper-...' doesn't exist`, use `./dev-gpu.sh` once (or `./build-gpu.sh` for a release build) — it compiles the `llama-helper` sidecar and copies it into `frontend/src-tauri/binaries/`, which is gitignored and not built by `clean_run.sh`/`pnpm run tauri:dev` on their own.
+
+**Stop**: press `Ctrl+C` in the terminal, or just close the app window — there's no separate backend process to stop.
+
+**Production build**:
+```bash
+pnpm run tauri:build            # default build
+pnpm run tauri:build:metal      # macOS, Metal GPU
+pnpm run tauri:build:cuda       # NVIDIA CUDA
+pnpm run tauri:build:vulkan     # AMD/Intel Vulkan
+```
+
+> The legacy Python/FastAPI backend under `backend/` is archived and not used by the current app — don't run it for local development.
+
 ## Meetily Pro
 
 <p align="center">

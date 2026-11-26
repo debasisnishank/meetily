@@ -112,7 +112,11 @@ pub struct Setting {
 }
 
 impl Setting {
-    /// Parse the custom OpenAI config from JSON string
+    /// Parse the custom OpenAI config from JSON string.
+    ///
+    /// The returned `api_key` is normally `None` - it lives in the OS credential
+    /// store. Use `SettingsRepository::get_custom_openai_config` for a config
+    /// with the key resolved.
     pub fn get_custom_openai_config(&self) -> Option<crate::summary::CustomOpenAIConfig> {
         self.custom_openai_config.as_ref().and_then(|json| {
             serde_json::from_str(json).ok()

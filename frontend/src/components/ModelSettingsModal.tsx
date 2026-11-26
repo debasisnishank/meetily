@@ -153,6 +153,11 @@ export function ModelSettingsModal({
   const [customTemperature, setCustomTemperature] = useState<string>(modelConfig.temperature?.toString() || '');
   const [customTopP, setCustomTopP] = useState<string>(modelConfig.topP?.toString() || '');
   const [isCustomOpenAIAdvancedOpen, setIsCustomOpenAIAdvancedOpen] = useState<boolean>(false);
+  // Models advertised by the custom endpoint's /models route, if it has one
+  const [customOpenAIModels, setCustomOpenAIModels] = useState<string[]>([]);
+  const [isFetchingCustomModels, setIsFetchingCustomModels] = useState<boolean>(false);
+  const [customModelComboboxOpen, setCustomModelComboboxOpen] = useState<boolean>(false);
+  const [customModelSearch, setCustomModelSearch] = useState<string>('');
   const [isTestingConnection, setIsTestingConnection] = useState<boolean>(false);
 
   // Combobox state
@@ -368,6 +373,12 @@ export function ModelSettingsModal({
     modelConfig.temperature,
     modelConfig.topP
   ]);
+
+  // A fetched model list belongs to one endpoint - drop it when the endpoint
+  // changes so a stale list from another server can never be picked from.
+  useEffect(() => {
+    setCustomOpenAIModels([]);
+  }, [customOpenAIEndpoint]);
 
   // Reset hasAutoFetched flag and clear models when switching away from Ollama
   useEffect(() => {
@@ -691,6 +702,35 @@ export function ModelSettingsModal({
     }
   };
 
+  // Ask the custom endpoint what models it serves. Plenty of OpenAI-compatible
+  // servers only implement /chat/completions, so a failure here is informational
+  // and the model name stays free-text.
+  const fetchCustomOpenAIModels = async () => {
+    if (!customOpenAIEndpoint.trim()) {
+      toast.error('Enter the endpoint URL first');
+      return;
+    }
+
+    setIsFetchingCustomModels(true);
+    try {
+      const models = await invoke<string[]>('api_get_custom_openai_models', {
+        endpoint: customOpenAIEndpoint.trim(),
+        apiKey: customOpenAIApiKey.trim() || null,
+      });
+      setCustomOpenAIModels(models);
+      setCustomModelComboboxOpen(true);
+      toast.success(`Found ${models.length} model${models.length === 1 ? '' : 's'}`);
+    } catch (err) {
+      setCustomOpenAIModels([]);
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      toast.error(errorMsg, {
+        description: 'You can still type the model name manually.',
+      });
+    } finally {
+      setIsFetchingCustomModels(false);
+    }
+  };
+
   const handleInputClick = () => {
     if (isApiKeyLocked) {
       setIsLockButtonVibrating(true);
@@ -963,15 +1003,94 @@ export function ModelSettingsModal({
 
             <div>
               <Label htmlFor="custom-model">Model Name *</Label>
-              <Input
-                id="custom-model"
-                value={customOpenAIModel}
-                onChange={(e) => setCustomOpenAIModel(e.target.value)}
-                placeholder="gpt-4, llama-3-70b, etc."
-                className="mt-1"
-              />
+              <div className="flex gap-2 mt-1">
+                <Popover
+                  open={customModelComboboxOpen}
+                  onOpenChange={setCustomModelComboboxOpen}
+                  modal={true}
+                >
+                  <PopoverTrigger asChild>
+                    <Button
+                      id="custom-model"
+                      type="button"
+                      variant="outline"
+                      role="combobox"
+                      aria-expanded={customModelComboboxOpen}
+                      className="flex-1 justify-between font-normal"
+                    >
+                      <span className={cn('truncate', !customOpenAIModel && 'text-muted-foreground')}>
+                        {customOpenAIModel || 'gpt-4, llama-3-70b, etc.'}
+                      </span>
+                      <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent className="w-[280px] p-0" align="start">
+                    <Command>
+                      <CommandInput
+                        placeholder="Search or type a model name..."
+                        value={customModelSearch}
+                        onValueChange={setCustomModelSearch}
+                      />
+                      <CommandList className="max-h-[300px]">
+                        <CommandEmpty>
+                          {customModelSearch.trim() ? (
+                            // Servers without /models still need a way to name a model
+                            <button
+                              type="button"
+                              className="w-full px-2 py-1.5 text-sm text-left hover:bg-accent rounded-sm"
+                              onClick={() => {
+                                setCustomOpenAIModel(customModelSearch.trim());
+                                setCustomModelComboboxOpen(false);
+                              }}
+                            >
+                              Use &quot;{customModelSearch.trim()}&quot;
+                            </button>
+                          ) : (
+                            <span className="block py-4 text-center text-sm text-muted-foreground">
+                              Refresh to list the endpoint&apos;s models, or type a name.
+                            </span>
+                          )}
+                        </CommandEmpty>
+                        <CommandGroup>
+                          {customOpenAIModels.map((model) => (
+                            <CommandItem
+                              key={model}
+                              value={model}
+                              onSelect={() => {
+                                // Use `model`, not cmdk's callback value, which is lowercased
+                                setCustomOpenAIModel(model);
+                                setCustomModelComboboxOpen(false);
+                              }}
+                            >
+                              <Check
+                                className={cn(
+                                  'mr-2 h-4 w-4',
+                                  customOpenAIModel === model ? 'opacity-100' : 'opacity-0'
+                                )}
+                              />
+                              <span className="truncate">{model}</span>
+                            </CommandItem>
+                          ))}
+                        </CommandGroup>
+                      </CommandList>
+                    </Command>
+                  </PopoverContent>
+                </Popover>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  onClick={fetchCustomOpenAIModels}
+                  disabled={isFetchingCustomModels || !customOpenAIEndpoint.trim()}
+                  title="List models from this endpoint"
+                  aria-label="List models from this endpoint"
+                >
+                  <RefreshCw className={cn('h-4 w-4', isFetchingCustomModels && 'animate-spin')} />
+                </Button>
+              </div>
               <p className="text-xs text-muted-foreground mt-1">
-                Model identifier to use for requests
+                Model identifier to use for requests. Refresh to list what the endpoint
+                offers, or type any name - not every server implements /models.
               </p>
             </div>
 

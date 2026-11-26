@@ -1,5 +1,7 @@
 use crate::database::models::{Setting, TranscriptSetting};
+use crate::secrets;
 use crate::summary::CustomOpenAIConfig;
+use log::warn;
 use sqlx::SqlitePool;
 
 #[derive(serde::Deserialize, Debug)]
@@ -67,6 +69,85 @@ impl SettingsRepository {
         Ok(())
     }
 
+    /// Maps a summary provider to the plaintext column its API key used to live in.
+    ///
+    /// `Ok(None)` means the provider needs no API key at all. The column is now
+    /// only a fallback for keys that could not be moved into the OS keychain.
+    fn summary_key_column(provider: &str) -> std::result::Result<Option<&'static str>, sqlx::Error> {
+        match provider {
+            "openai" => Ok(Some("openaiApiKey")),
+            "claude" => Ok(Some("anthropicApiKey")),
+            "ollama" => Ok(Some("ollamaApiKey")),
+            "groq" => Ok(Some("groqApiKey")),
+            "openrouter" => Ok(Some("openRouterApiKey")),
+            "builtin-ai" => Ok(None),
+            _ => Err(sqlx::Error::Protocol(
+                format!("Invalid provider: {}", provider).into(),
+            )),
+        }
+    }
+
+    /// Maps a transcription provider to the plaintext column its API key used to live in.
+    fn transcript_key_column(
+        provider: &str,
+    ) -> std::result::Result<Option<&'static str>, sqlx::Error> {
+        match provider {
+            "localWhisper" => Ok(Some("whisperApiKey")),
+            "deepgram" => Ok(Some("deepgramApiKey")),
+            "elevenLabs" => Ok(Some("elevenLabsApiKey")),
+            "groq" => Ok(Some("groqApiKey")),
+            "openai" => Ok(Some("openaiApiKey")),
+            "parakeet" => Ok(None),
+            _ => Err(sqlx::Error::Protocol(
+                format!("Invalid provider: {}", provider).into(),
+            )),
+        }
+    }
+
+    /// Reads a nullable key column, tolerating both "no row" and "column is NULL".
+    async fn read_key_column(
+        pool: &SqlitePool,
+        table: &str,
+        column: &str,
+    ) -> std::result::Result<Option<String>, sqlx::Error> {
+        let query = format!("SELECT \"{}\" FROM {} WHERE id = '1' LIMIT 1", column, table);
+        let value: Option<Option<String>> = sqlx::query_scalar(&query).fetch_optional(pool).await?;
+        Ok(value.flatten().filter(|k| !k.trim().is_empty()))
+    }
+
+    async fn clear_key_column(
+        pool: &SqlitePool,
+        table: &str,
+        column: &str,
+    ) -> std::result::Result<(), sqlx::Error> {
+        let query = format!("UPDATE {} SET \"{}\" = NULL WHERE id = '1'", table, column);
+        sqlx::query(&query).execute(pool).await?;
+        Ok(())
+    }
+
+    /// Returns a key found in a plaintext column, moving it into the keychain first.
+    ///
+    /// Covers rows written before the keychain existed, or during a window where
+    /// the credential store was unavailable.
+    async fn adopt_plaintext_key(
+        pool: &SqlitePool,
+        table: &str,
+        column: &str,
+        account: &str,
+        key: String,
+    ) -> String {
+        if secrets::set_secret(account, &key).await.is_ok() {
+            if let Err(e) = Self::clear_key_column(pool, table, column).await {
+                warn!(
+                    "Moved '{}' into the credential store but failed to clear {}.{}: {}",
+                    account, table, column, e
+                );
+                let _ = secrets::delete_secret(account).await;
+            }
+        }
+        key
+    }
+
     pub async fn save_api_key(
         pool: &SqlitePool,
         provider: &str,
@@ -79,19 +160,21 @@ impl SettingsRepository {
             ));
         }
 
-        let api_key_column = match provider {
-            "openai" => "openaiApiKey",
-            "claude" => "anthropicApiKey",
-            "ollama" => "ollamaApiKey",
-            "groq" => "groqApiKey",
-            "openrouter" => "openRouterApiKey",
-            "builtin-ai" => return Ok(()), // No API key needed
-            _ => {
-                return Err(sqlx::Error::Protocol(
-                    format!("Invalid provider: {}", provider).into(),
-                ))
-            }
+        let Some(api_key_column) = Self::summary_key_column(provider)? else {
+            return Ok(()); // No API key needed
         };
+
+        let account = secrets::summary_account(provider);
+        if secrets::set_secret(&account, api_key).await.is_ok() {
+            // Never leave a second, plaintext copy behind.
+            Self::clear_key_column(pool, "settings", api_key_column).await?;
+            return Ok(());
+        }
+
+        warn!(
+            "Storing the '{}' API key in the local database because the OS credential store is unavailable",
+            provider
+        );
 
         let query = format!(
             r#"
@@ -117,26 +200,21 @@ impl SettingsRepository {
             return Ok(config.and_then(|c| c.api_key));
         }
 
-        let api_key_column = match provider {
-            "openai" => "openaiApiKey",
-            "ollama" => "ollamaApiKey",
-            "groq" => "groqApiKey",
-            "claude" => "anthropicApiKey",
-            "openrouter" => "openRouterApiKey",
-            "builtin-ai" => return Ok(None), // No API key needed
-            _ => {
-                return Err(sqlx::Error::Protocol(
-                    format!("Invalid provider: {}", provider).into(),
-                ))
-            }
+        let Some(api_key_column) = Self::summary_key_column(provider)? else {
+            return Ok(None); // No API key needed
         };
 
-        let query = format!(
-            "SELECT {} FROM settings WHERE id = '1' LIMIT 1",
-            api_key_column
-        );
-        let api_key = sqlx::query_scalar(&query).fetch_optional(pool).await?;
-        Ok(api_key)
+        let account = secrets::summary_account(provider);
+        if let Some(key) = secrets::get_secret(&account).await {
+            return Ok(Some(key));
+        }
+
+        match Self::read_key_column(pool, "settings", api_key_column).await? {
+            Some(key) => Ok(Some(
+                Self::adopt_plaintext_key(pool, "settings", api_key_column, &account, key).await,
+            )),
+            None => Ok(None),
+        }
     }
 
     pub async fn get_transcript_config(
@@ -177,19 +255,20 @@ impl SettingsRepository {
         provider: &str,
         api_key: &str,
     ) -> std::result::Result<(), sqlx::Error> {
-        let api_key_column = match provider {
-            "localWhisper" => "whisperApiKey",
-            "parakeet" => return Ok(()), // Parakeet doesn't need an API key, return early
-            "deepgram" => "deepgramApiKey",
-            "elevenLabs" => "elevenLabsApiKey",
-            "groq" => "groqApiKey",
-            "openai" => "openaiApiKey",
-            _ => {
-                return Err(sqlx::Error::Protocol(
-                    format!("Invalid provider: {}", provider).into(),
-                ))
-            }
+        let Some(api_key_column) = Self::transcript_key_column(provider)? else {
+            return Ok(()); // Parakeet doesn't need an API key
         };
+
+        let account = secrets::transcript_account(provider);
+        if secrets::set_secret(&account, api_key).await.is_ok() {
+            Self::clear_key_column(pool, "transcript_settings", api_key_column).await?;
+            return Ok(());
+        }
+
+        warn!(
+            "Storing the '{}' transcription API key in the local database because the OS credential store is unavailable",
+            provider
+        );
 
         let query = format!(
             r#"
@@ -209,26 +288,28 @@ impl SettingsRepository {
         pool: &SqlitePool,
         provider: &str,
     ) -> std::result::Result<Option<String>, sqlx::Error> {
-        let api_key_column = match provider {
-            "localWhisper" => "whisperApiKey",
-            "parakeet" => return Ok(None), // Parakeet doesn't need an API key
-            "deepgram" => "deepgramApiKey",
-            "elevenLabs" => "elevenLabsApiKey",
-            "groq" => "groqApiKey",
-            "openai" => "openaiApiKey",
-            _ => {
-                return Err(sqlx::Error::Protocol(
-                    format!("Invalid provider: {}", provider).into(),
-                ))
-            }
+        let Some(api_key_column) = Self::transcript_key_column(provider)? else {
+            return Ok(None); // Parakeet doesn't need an API key
         };
 
-        let query = format!(
-            "SELECT {} FROM transcript_settings WHERE id = '1' LIMIT 1",
-            api_key_column
-        );
-        let api_key = sqlx::query_scalar(&query).fetch_optional(pool).await?;
-        Ok(api_key)
+        let account = secrets::transcript_account(provider);
+        if let Some(key) = secrets::get_secret(&account).await {
+            return Ok(Some(key));
+        }
+
+        match Self::read_key_column(pool, "transcript_settings", api_key_column).await? {
+            Some(key) => Ok(Some(
+                Self::adopt_plaintext_key(
+                    pool,
+                    "transcript_settings",
+                    api_key_column,
+                    &account,
+                    key,
+                )
+                .await,
+            )),
+            None => Ok(None),
+        }
     }
 
     pub async fn delete_api_key(
@@ -237,31 +318,21 @@ impl SettingsRepository {
     ) -> std::result::Result<(), sqlx::Error> {
         // Custom OpenAI uses JSON config - clear the entire config
         if provider == "custom-openai" {
+            let _ = secrets::delete_secret(secrets::CUSTOM_OPENAI_ACCOUNT).await;
             sqlx::query("UPDATE settings SET customOpenAIConfig = NULL WHERE id = '1'")
                 .execute(pool)
                 .await?;
             return Ok(());
         }
 
-        let api_key_column = match provider {
-            "openai" => "openaiApiKey",
-            "ollama" => "ollamaApiKey",
-            "groq" => "groqApiKey",
-            "claude" => "anthropicApiKey",
-            "openrouter" => "openRouterApiKey",
-            "builtin-ai" => return Ok(()), // No API key needed
-            _ => {
-                return Err(sqlx::Error::Protocol(
-                    format!("Invalid provider: {}", provider).into(),
-                ))
-            }
+        let Some(api_key_column) = Self::summary_key_column(provider)? else {
+            return Ok(()); // No API key needed
         };
 
-        let query = format!(
-            "UPDATE settings SET {} = NULL WHERE id = '1'",
-            api_key_column
-        );
-        sqlx::query(&query).execute(pool).await?;
+        // Clear both stores: the key may still sit in the column if it was
+        // written while the credential store was unavailable.
+        let _ = secrets::delete_secret(&secrets::summary_account(provider)).await;
+        Self::clear_key_column(pool, "settings", api_key_column).await?;
 
         Ok(())
     }
@@ -296,10 +367,16 @@ impl SettingsRepository {
 
                 if let Some(json) = config_json {
                     // Parse JSON into CustomOpenAIConfig
-                    let config: CustomOpenAIConfig = serde_json::from_str(&json)
+                    let mut config: CustomOpenAIConfig = serde_json::from_str(&json)
                         .map_err(|e| sqlx::Error::Protocol(
                             format!("Invalid JSON in customOpenAIConfig: {}", e).into()
                         ))?;
+
+                    // The API key lives in the OS credential store; the JSON blob
+                    // only still carries it if the store was unavailable on save.
+                    if config.api_key.is_none() {
+                        config.api_key = secrets::get_secret(secrets::CUSTOM_OPENAI_ACCOUNT).await;
+                    }
 
                     Ok(Some(config))
                 } else {
@@ -323,8 +400,28 @@ impl SettingsRepository {
         pool: &SqlitePool,
         config: &CustomOpenAIConfig,
     ) -> std::result::Result<(), sqlx::Error> {
+        // Keep the API key out of the JSON blob: it goes to the OS credential
+        // store, and only falls back into the blob if that store is unavailable.
+        let mut to_persist = config.clone();
+        match config.api_key.as_deref().filter(|k| !k.trim().is_empty()) {
+            Some(key) => {
+                if secrets::set_secret(secrets::CUSTOM_OPENAI_ACCOUNT, key).await.is_ok() {
+                    to_persist.api_key = None;
+                } else {
+                    warn!(
+                        "Storing the custom OpenAI API key in the local database because the OS credential store is unavailable"
+                    );
+                }
+            }
+            None => {
+                // Endpoint no longer uses a key - drop any previously stored one.
+                let _ = secrets::delete_secret(secrets::CUSTOM_OPENAI_ACCOUNT).await;
+                to_persist.api_key = None;
+            }
+        }
+
         // Serialize config to JSON
-        let config_json = serde_json::to_string(config)
+        let config_json = serde_json::to_string(&to_persist)
             .map_err(|e| sqlx::Error::Protocol(
                 format!("Failed to serialize config to JSON: {}", e).into()
             ))?;

@@ -659,7 +659,7 @@ impl SummaryService {
             block.push_str(&format!("Scheduled end: {}\n", end));
         }
         if let Some(meet_link) = &meeting.calendar_meet_link {
-            block.push_str(&format!("Meet link: {}\n", meet_link));
+            block.push_str(&format!("Join link: {}\n", meet_link));
         }
         block.push_str("</meeting_metadata>");
         Some(block)

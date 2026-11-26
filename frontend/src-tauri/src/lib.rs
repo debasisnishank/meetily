@@ -43,6 +43,7 @@ pub mod config;
 pub mod console_utils;
 pub mod database;
 pub mod meet_detection;
+pub mod meeting_platform;
 pub mod notifications;
 pub mod ollama;
 pub mod onboarding;
@@ -51,6 +52,7 @@ pub mod anthropic;
 pub mod groq;
 pub mod openrouter;
 pub mod parakeet_engine;
+pub mod secrets;
 pub mod state;
 pub mod summary;
 pub mod tray;
@@ -541,6 +543,7 @@ pub fn run() {
             calendar::commands::calendar_disconnect,
             calendar::commands::calendar_get_connection_status,
             calendar::commands::api_save_meeting_calendar_metadata,
+            calendar::commands::send_meeting_summary_email,
             meet_detection::commands::calendar_toggle_auto_detect,
             meet_detection::commands::calendar_get_auto_detect_enabled,
             analytics::commands::init_analytics,
@@ -670,6 +673,7 @@ pub fn run() {
             api::api_save_custom_openai_config,
             api::api_get_custom_openai_config,
             api::api_test_custom_openai_connection,
+            api::api_get_custom_openai_models,
             // Summary commands
             summary::commands::api_process_transcript,
             summary::commands::api_get_summary,

@@ -112,6 +112,24 @@ export class ConfigService {
       model,
     });
   }
+
+  /**
+   * List the models a custom OpenAI-compatible endpoint advertises via GET /models.
+   *
+   * Rejects when the endpoint is unreachable or does not implement /models -
+   * which is common, so callers should treat failure as "no list available"
+   * and fall back to manual model entry rather than as a hard error.
+   *
+   * @param endpoint - API endpoint base URL
+   * @param apiKey - Optional API key
+   * @returns Promise with the sorted list of model identifiers
+   */
+  async getCustomOpenAIModels(endpoint: string, apiKey: string | null): Promise<string[]> {
+    return invoke<string[]>('api_get_custom_openai_models', {
+      endpoint,
+      apiKey,
+    });
+  }
 }
 
 // Export singleton instance

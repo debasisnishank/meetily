@@ -1036,7 +1036,7 @@ pub async fn open_meeting_folder<R: Runtime>(
 
     // Get meeting with folder_path
     let meeting: Option<MeetingModel> = sqlx::query_as(
-        "SELECT id, title, created_at, updated_at, folder_path FROM meetings WHERE id = ?",
+        "SELECT id, title, created_at, updated_at, folder_path, calendar_event_id, calendar_attendees, calendar_meet_link, calendar_start_time, calendar_end_time FROM meetings WHERE id = ?",
     )
     .bind(&meeting_id)
     .fetch_optional(pool)
@@ -1288,6 +1288,101 @@ pub async fn api_get_custom_openai_config<R: Runtime>(
     }
 }
 
+/// Lists the models a custom OpenAI-compatible endpoint advertises via `GET /models`.
+///
+/// `/models` is optional in practice - plenty of OpenAI-compatible servers only
+/// implement `/chat/completions`. A failure here is expected and non-fatal; the
+/// UI keeps the model name as a free-text field.
+#[tauri::command]
+pub async fn api_get_custom_openai_models<R: Runtime>(
+    _app: AppHandle<R>,
+    endpoint: String,
+    api_key: Option<String>,
+) -> Result<Vec<String>, String> {
+    log_info!("api_get_custom_openai_models called: endpoint='{}'", &endpoint);
+    fetch_custom_openai_models(&endpoint, api_key.as_deref()).await
+}
+
+/// HTTP half of [`api_get_custom_openai_models`], split out so it can be
+/// exercised without a Tauri runtime.
+async fn fetch_custom_openai_models(
+    endpoint: &str,
+    api_key: Option<&str>,
+) -> Result<Vec<String>, String> {
+    if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
+        return Err("Endpoint must start with http:// or https://".to_string());
+    }
+
+    let url = format!("{}/models", endpoint.trim_end_matches('/'));
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| format!("Failed to create HTTP client: {}", e))?;
+
+    let mut request = client.get(&url);
+    if let Some(key) = api_key.filter(|k| !k.trim().is_empty()) {
+        request = request.header("Authorization", format!("Bearer {}", key));
+    }
+
+    let response = request.send().await.map_err(|e| {
+        log_warn!("⚠️ Failed to list models from {}: {}", &url, e);
+        if e.is_timeout() {
+            "Timed out listing models. Please check the endpoint URL.".to_string()
+        } else if e.is_connect() {
+            "Could not connect to endpoint. Please verify the URL is correct and the server is running.".to_string()
+        } else {
+            format!("Failed to list models: {}", e)
+        }
+    })?;
+
+    let status = response.status();
+    let body = response.text().await.unwrap_or_default();
+
+    if !status.is_success() {
+        log_warn!("⚠️ Model listing returned status {}: {}", status, body);
+        return Err(format!(
+            "This endpoint does not support listing models (HTTP {}). Enter the model name manually.",
+            status.as_u16()
+        ));
+    }
+
+    let json: serde_json::Value = serde_json::from_str(&body)
+        .map_err(|e| format!("Model list response was not valid JSON: {}", e))?;
+
+    // OpenAI shape is {"data": [{"id": "..."}]}; a few servers return a bare array.
+    let entries = json
+        .get("data")
+        .and_then(|d| d.as_array())
+        .or_else(|| json.as_array())
+        .ok_or_else(|| {
+            "Endpoint responded but the model list is missing a 'data' array.".to_string()
+        })?;
+
+    let mut models: Vec<String> = entries
+        .iter()
+        .filter_map(|entry| {
+            entry
+                .get("id")
+                .or_else(|| entry.get("name"))
+                .and_then(|id| id.as_str())
+                .or_else(|| entry.as_str())
+                .map(str::to_string)
+        })
+        .filter(|id| !id.trim().is_empty())
+        .collect();
+
+    models.sort();
+    models.dedup();
+
+    if models.is_empty() {
+        return Err("Endpoint returned an empty model list. Enter the model name manually.".to_string());
+    }
+
+    log_info!("✅ Listed {} model(s) from custom endpoint", models.len());
+    Ok(models)
+}
+
 /// Tests the connection to a custom OpenAI-compatible endpoint
 /// Makes a minimal request to verify the endpoint is reachable and responds correctly
 #[tauri::command]
@@ -1399,5 +1494,74 @@ pub async fn api_test_custom_openai_connection<R: Runtime>(
                 Err(format!("Connection failed: {}", e))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fetch_custom_openai_models;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    /// Serves one HTTP request with the given status and body, then stops.
+    /// Returns the base URL to point the fetcher at.
+    async fn stub_server(status_line: &'static str, body: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+
+            // Drain the request head so the client sees a complete exchange.
+            let mut buf = [0u8; 1024];
+            let _ = socket.read(&mut buf).await;
+
+            let response = format!(
+                "{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                status_line,
+                body.len(),
+                body
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+            socket.flush().await.unwrap();
+        });
+
+        format!("http://{}/v1", addr)
+    }
+
+    #[tokio::test]
+    async fn lists_models_from_openai_shaped_response() {
+        let base = stub_server(
+            "HTTP/1.1 200 OK",
+            r#"{"object":"list","data":[{"id":"llama-3-70b"},{"id":"gpt-4"},{"id":"gpt-4"}]}"#,
+        )
+        .await;
+
+        let models = fetch_custom_openai_models(&base, None).await.unwrap();
+
+        // Sorted and de-duplicated.
+        assert_eq!(models, vec!["gpt-4".to_string(), "llama-3-70b".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn reports_endpoints_that_do_not_implement_models() {
+        let base = stub_server("HTTP/1.1 404 Not Found", r#"{"error":"nope"}"#).await;
+
+        let err = fetch_custom_openai_models(&base, None).await.unwrap_err();
+
+        assert!(
+            err.contains("does not support listing models") && err.contains("404"),
+            "unexpected error message: {}",
+            err
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_endpoints_without_a_scheme() {
+        let err = fetch_custom_openai_models("localhost:8000/v1", None)
+            .await
+            .unwrap_err();
+
+        assert!(err.contains("http://"), "unexpected error message: {}", err);
     }
 }

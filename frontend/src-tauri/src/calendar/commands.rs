@@ -1,4 +1,4 @@
-use crate::calendar::{client, matcher, oauth, CalendarEvent};
+use crate::calendar::{client, gmail, matcher, oauth, CalendarEvent};
 use crate::database::repositories::meeting::MeetingsRepository;
 use crate::database::repositories::setting::SettingsRepository;
 use crate::state::AppState;
@@ -185,4 +185,45 @@ pub async fn api_save_meeting_calendar_metadata<R: Runtime>(
     }
 
     Ok(Some(matched.clone()))
+}
+
+/// Sends the given subject/body to the given recipients via the Gmail API, as the connected
+/// Google account. Recipients/subject/body are taken exactly as the frontend sends them — the
+/// frontend's preview dialog is the source of truth for what goes out, since this is a
+/// user-reviewed send, not an automatic one.
+#[tauri::command]
+pub async fn send_meeting_summary_email<R: Runtime>(
+    _app: AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+    recipients: Vec<String>,
+    subject: String,
+    body: String,
+) -> Result<(), String> {
+    let pool = state.db_manager.pool();
+
+    let config = SettingsRepository::get_google_calendar_config(pool)
+        .await
+        .map_err(|e| format!("Failed to read Google Calendar config: {}", e))?
+        .filter(|c| c.is_connected())
+        .ok_or_else(|| "Connect Google Calendar in Settings before sending emails.".to_string())?;
+
+    let scope = config.scope.clone().unwrap_or_default();
+    if !scope.contains("gmail.send") {
+        return Err(
+            "Reconnect Google Calendar in Settings to grant email-sending permission \
+             (added after you first connected)."
+                .to_string(),
+        );
+    }
+
+    let access_token = oauth::ensure_valid_access_token(pool, &config)
+        .await
+        .map_err(|e| format!("Failed to refresh Google Calendar access token: {}", e))?;
+
+    gmail::send_email(&access_token, &recipients, &subject, &body)
+        .await
+        .map_err(|e| format!("Failed to send email: {}", e))?;
+
+    info!("Sent meeting summary email to {} recipient(s)", recipients.len());
+    Ok(())
 }

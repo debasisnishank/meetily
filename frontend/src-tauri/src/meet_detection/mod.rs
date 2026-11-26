@@ -2,6 +2,7 @@ pub mod commands;
 pub mod window_scan;
 
 use crate::audio::devices::{microphone, speakers};
+use window_scan::MeetingPlatform;
 use crate::audio::recording_commands::{self, RecordingArgs};
 use crate::audio::recording_preferences;
 use crate::database::repositories::setting::SettingsRepository;
@@ -98,13 +99,14 @@ pub fn spawn_meet_detection_task<R: Runtime>(app: AppHandle<R>) {
                 }
             }
 
-            let meet_active = tokio::task::spawn_blocking(window_scan::scan_for_active_meet_call)
-                .await
-                .unwrap_or(false);
-            debug!("[meet-detect] poll: meet_active={}", meet_active);
+            let detected_platform =
+                tokio::task::spawn_blocking(window_scan::scan_for_active_meeting)
+                    .await
+                    .unwrap_or(None);
+            debug!("[meet-detect] poll: detected_platform={:?}", detected_platform);
             let currently_recording = recording_commands::is_recording().await;
 
-            if meet_active {
+            if let Some(platform) = detected_platform {
                 consecutive_absent = 0;
                 let cooling_down = last_start_failure
                     .is_some_and(|t| t.elapsed() < AUTO_START_RETRY_COOLDOWN);
@@ -117,12 +119,24 @@ pub fn spawn_meet_detection_task<R: Runtime>(app: AppHandle<R>) {
                         );
                         last_start_failure = Some(Instant::now());
                     } else {
-                        info!("Detected an active Google Meet call — auto-starting recording");
+                        info!(
+                            "Detected an active {} call — auto-starting recording",
+                            platform.label()
+                        );
+                        // Google Meet calls stay unnamed here — they get a real title from
+                        // Calendar matching (or the default "Meeting {timestamp}") once saved.
+                        // Zoom/Teams don't go through that enrichment path, so give them a
+                        // sensible default up front instead of the generic timestamp name.
+                        let meeting_name_hint = match platform {
+                            MeetingPlatform::GoogleMeet => None,
+                            MeetingPlatform::Zoom => Some(format!("{} Meeting", platform.label())),
+                            MeetingPlatform::Teams => Some(format!("{} Meeting", platform.label())),
+                        };
                         match recording_commands::start_recording_with_devices_and_meeting(
                             app.clone(),
                             mic_name,
                             system_name,
-                            None,
+                            meeting_name_hint,
                         )
                         .await
                         {
@@ -143,7 +157,7 @@ pub fn spawn_meet_detection_task<R: Runtime>(app: AppHandle<R>) {
             if currently_recording && AUTO_STARTED_BY_DETECTION.load(Ordering::SeqCst) {
                 consecutive_absent += 1;
                 if consecutive_absent >= STOP_DEBOUNCE_POLLS {
-                    info!("Google Meet call no longer detected — auto-stopping recording");
+                    info!("Call no longer detected — auto-stopping recording");
                     AUTO_STARTED_BY_DETECTION.store(false, Ordering::SeqCst);
                     consecutive_absent = 0;
                     if let Err(e) = recording_commands::stop_recording(

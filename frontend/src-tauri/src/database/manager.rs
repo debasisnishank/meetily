@@ -34,6 +34,13 @@ impl DatabaseManager {
 
         sqlx::migrate!("./migrations").run(&pool).await?;
 
+        // Move any API keys still sitting in plaintext columns into the OS
+        // credential store. Best-effort: a machine without a usable credential
+        // store keeps working off the plaintext columns.
+        if let Err(e) = crate::secrets::migration::migrate_plaintext_api_keys(&pool).await {
+            log::warn!("API key migration to the OS credential store failed: {}", e);
+        }
+
         Ok(DatabaseManager { pool })
     }
 

@@ -13,7 +13,12 @@ use serde::Deserialize;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 
-pub const CALENDAR_SCOPE: &str = "https://www.googleapis.com/auth/calendar.readonly";
+/// Space-separated per OAuth 2.0 convention. Includes `gmail.send` so a connected account can
+/// email meeting summaries to attendees (see `calendar::gmail`) without a second OAuth client.
+/// Users who connected before this scope was added must reconnect — their existing tokens
+/// don't cover it, and Google won't silently upgrade a granted token's scope.
+pub const CALENDAR_SCOPE: &str =
+    "https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/gmail.send";
 const AUTH_ENDPOINT: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
 
